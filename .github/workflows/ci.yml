@@ -1,0 +1,19 @@
+on: push
+
+jobs:
+  ci:
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: ⬇️ Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 📥 Download ffmpeg
+        run: brew install ffmpeg
+
+      - name: 🧪 Run tests
+        run: make test
+
+      - name: 🏗 Build app
+        run: make app
