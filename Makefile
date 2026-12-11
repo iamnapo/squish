@@ -15,7 +15,7 @@ install: app
 	mkdir -p ~/Applications && rm -rf ~/Applications/$(APP) && cp -R $(APP) ~/Applications/
 
 test:
-	swift test
+	swift test --no-parallel
 
 icon:
 	mkdir -p .build

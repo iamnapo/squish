@@ -8,7 +8,7 @@
 
 ## Install
 
-You need macOS 26 or later and the Xcode Command Line Tools.
+You need macOS 26 or later. Download `Squish.zip` from the [latest release](https://github.com/iamnapo/squish/releases/latest) and move `Squish.app` to `~/Applications`, or build it yourself with the Xcode Command Line Tools:
 
 ```console
 git clone https://github.com/iamnapo/squish.git
@@ -16,7 +16,7 @@ cd squish
 make install
 ```
 
-This builds `Squish.app` and copies it to `~/Applications`. The same app runs on Apple silicon and Intel Macs, so you can copy it to another Mac. If you do, clear the download flag there once:
+This builds `Squish.app` and copies it to `~/Applications`. The same app runs on Apple silicon and Intel Macs, so you can copy it to another Mac. If you downloaded or copied it, clear the download flag there once:
 
 ```console
 xattr -dr com.apple.quarantine ~/Applications/Squish.app

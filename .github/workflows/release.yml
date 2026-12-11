@@ -1,0 +1,20 @@
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  release:
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - name: ⬇️ Checkout repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 🏗 Build app
+        run: make app && ditto -c -k --keepParent Squish.app Squish.zip
+
+      - name: 🚀 Release to GitHub
+        run: gh release create "$GITHUB_REF_NAME" Squish.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

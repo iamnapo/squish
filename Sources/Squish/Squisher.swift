@@ -34,15 +34,13 @@ final class Squisher {
 		guard bitrate >= 100_000 else { throw SquishError.tooLong(seconds: Int(seconds), megabytes: megabytes) }
 
 		let output = (folder ?? input.deletingLastPathComponent()).appending(path: "\(input.deletingPathExtension().lastPathComponent)-\(megabytes)MB.mp4")
-		var width = min(1920, natural.width)
+		var width: Double = min(1920, natural.width)
 		var previous: Int?
 		do {
 			for attempt in 0..<4 {
 				try await encode(asset, video: video, audio: audio, to: output, bitrate: bitrate, maxWidth: width, seconds: seconds, progress: { progress($0, attempt) }, preview: preview)
 				guard let size = Self.size(output), size > limit else { return output }
-				let ratio = Double(limit) / Double(size)
-				if let previous, Double(size) > Double(previous) * 0.9 { width *= max(0.5, ratio.squareRoot() * 0.95) }
-				bitrate = Int(Double(bitrate) * ratio * 0.95)
+				(bitrate, width) = Self.retry(size: size, previous: previous, limit: limit, bitrate: bitrate, width: width)
 				previous = size
 			}
 			throw SquishError.failed("Couldn’t get this video under \(megabytes) MB. Pick a bigger size.")
@@ -50,6 +48,12 @@ final class Squisher {
 			try? FileManager.default.removeItem(at: output)
 			throw error
 		}
+	}
+
+	nonisolated static func retry(size: Int, previous: Int?, limit: Int, bitrate: Int, width: Double) -> (bitrate: Int, width: Double) {
+		let ratio = Double(limit) / Double(size)
+		let stalled = previous.map { Double(size) > Double($0) * 0.9 } ?? false
+		return (Int(Double(bitrate) * ratio * 0.95), stalled ? width * max(0.5, ratio.squareRoot() * 0.95) : width)
 	}
 
 	func cancel() {

@@ -21,7 +21,7 @@ private func busyRecording(in folder: URL) throws -> URL {
 	let input = folder.appending(path: "in.mov")
 	try generate([
 		"-f", "lavfi", "-i", "testsrc2=size=2001x1001:rate=60:duration=20", "-f", "lavfi", "-i", "sine=duration=20",
-		"-c:v", "libx264", "-crf", "10", "-c:a", "aac", input.path,
+		"-c:v", "libx264", "-preset", "ultrafast", "-crf", "10", "-c:a", "aac", input.path,
 	])
 	return input
 }
@@ -50,7 +50,7 @@ func landsJustUnderTarget() async throws {
 
 @Test(.enabled(if: ffmpeg != nil, "needs ffmpeg to generate test videos"))
 @MainActor
-func shrinksResolutionBelowTheEncoderFloor() async throws {
+func fitsATinyTarget() async throws {
 	let folder = try temporaryFolder()
 	defer { try? FileManager.default.removeItem(at: folder) }
 
@@ -60,8 +60,15 @@ func shrinksResolutionBelowTheEncoderFloor() async throws {
 	let video = try #require(try await AVURLAsset(url: output).loadTracks(withMediaType: .video).first)
 	let dimensions = try await video.load(.naturalSize)
 	#expect(size <= 2_000_000)
-	#expect(dimensions.width < 1920)
 	#expect(Int(dimensions.width) % 2 == 0 && Int(dimensions.height) % 2 == 0)
+}
+
+@Test
+func shrinksResolutionOnlyWhenBitrateStopsHelping() {
+	let first = Squisher.retry(size: 3_000_000, previous: nil, limit: 2_000_000, bitrate: 600_000, width: 1920)
+	#expect(first.width == 1920 && first.bitrate < 600_000)
+	#expect(Squisher.retry(size: 2_400_000, previous: 3_000_000, limit: 2_000_000, bitrate: 400_000, width: 1920).width == 1920)
+	#expect(Squisher.retry(size: 2_900_000, previous: 3_000_000, limit: 2_000_000, bitrate: 400_000, width: 1920).width < 1920)
 }
 
 @Test(.enabled(if: ffmpeg != nil, "needs ffmpeg to generate test videos"))
