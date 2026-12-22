@@ -541,7 +541,6 @@ struct LoopingPreview: NSViewRepresentable {
 			wantsLayer = true
 			player.isMuted = true
 			looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
-			player.play()
 		}
 
 		required init?(coder: NSCoder) { nil }
@@ -549,11 +548,13 @@ struct LoopingPreview: NSViewRepresentable {
 		override func viewDidMoveToWindow() {
 			super.viewDidMoveToWindow()
 			NotificationCenter.default.removeObserver(self)
-			guard let window else { return }
-			NotificationCenter.default.addObserver(self, selector: #selector(occlusionChanged), name: NSWindow.didChangeOcclusionStateNotification, object: window)
+			if let window {
+				NotificationCenter.default.addObserver(self, selector: #selector(updatePlayback), name: NSWindow.didChangeOcclusionStateNotification, object: window)
+			}
+			updatePlayback()
 		}
 
-		@objc private func occlusionChanged() {
+		@objc private func updatePlayback() {
 			window?.occlusionState.contains(.visible) == true ? player.play() : player.pause()
 		}
 	}

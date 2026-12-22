@@ -28,24 +28,40 @@ final class Squisher {
 			let seconds = try? await asset.load(.duration).seconds, seconds > 0
 		else { throw SquishError.unreadable }
 		if let size = Self.size(input), size <= limit { return input }
-		let audio = try? await asset.loadTracks(withMediaType: .audio).first
+		let tracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+		var audio: [AVAssetTrack] = []
+		for track in tracks {
+			if try await track.load(.isEnabled) { audio.append(track) }
+		}
+		if audio.isEmpty { audio = Array(tracks.prefix(1)) }
 
 		var bitrate = Int(Double(megabytes) * 8_000_000 * 0.95 / seconds) - 64_000
 		guard bitrate >= 100_000 else { throw SquishError.tooLong(seconds: Int(seconds), megabytes: megabytes) }
 
-		let output = (folder ?? input.deletingLastPathComponent()).appending(path: "\(input.deletingPathExtension().lastPathComponent)-\(megabytes)MB.mp4")
+		let folder = folder ?? input.deletingLastPathComponent()
+		let name = "\(input.deletingPathExtension().lastPathComponent)-\(megabytes)MB"
+		let draft = folder.appending(path: ".squish-draft.mp4")
 		var width: Double = min(1920, natural.width)
 		var previous: Int?
 		do {
 			for attempt in 0..<4 {
-				try await encode(asset, video: video, audio: audio, to: output, bitrate: bitrate, maxWidth: width, seconds: seconds, progress: { progress($0, attempt) }, preview: preview)
-				guard let size = Self.size(output), size > limit else { return output }
+				try await encode(asset, video: video, audio: audio, to: draft, bitrate: bitrate, maxWidth: width, seconds: seconds, progress: { progress($0, attempt) }, preview: preview)
+				guard let size = Self.size(draft), size > limit else {
+					var output = folder.appending(path: "\(name).mp4")
+					var number = 2
+					while FileManager.default.fileExists(atPath: output.path) {
+						output = folder.appending(path: "\(name) \(number).mp4")
+						number += 1
+					}
+					try FileManager.default.moveItem(at: draft, to: output)
+					return output
+				}
 				(bitrate, width) = Self.retry(size: size, previous: previous, limit: limit, bitrate: bitrate, width: width)
 				previous = size
 			}
 			throw SquishError.failed("Couldn’t get this video under \(megabytes) MB. Pick a bigger size.")
 		} catch {
-			try? FileManager.default.removeItem(at: output)
+			try? FileManager.default.removeItem(at: draft)
 			throw error
 		}
 	}
@@ -61,7 +77,7 @@ final class Squisher {
 		reader?.cancelReading()
 	}
 
-	private func encode(_ asset: AVAsset, video: AVAssetTrack, audio: AVAssetTrack?, to output: URL, bitrate: Int, maxWidth: Double, seconds: Double, progress: @escaping @MainActor (Double) -> Void, preview: @escaping @MainActor (CGImage) -> Void) async throws {
+	private func encode(_ asset: AVAsset, video: AVAssetTrack, audio: [AVAssetTrack], to output: URL, bitrate: Int, maxWidth: Double, seconds: Double, progress: @escaping @MainActor (Double) -> Void, preview: @escaping @MainActor (CGImage) -> Void) async throws {
 		try? FileManager.default.removeItem(at: output)
 		let reader = try AVAssetReader(asset: asset)
 		let writer = try AVAssetWriter(outputURL: output, fileType: .mp4)
@@ -69,14 +85,15 @@ final class Squisher {
 
 		let natural = try await video.load(.naturalSize)
 		let scale = min(1, maxWidth / natural.width)
+		let size = CGSize(width: Int(natural.width * scale / 2) * 2, height: Int(natural.height * scale / 2) * 2)
 		let videoOutput = AVAssetReaderTrackOutput(track: video, outputSettings: [
 			kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 		])
 		videoOutput.alwaysCopiesSampleData = false
 		let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
 			AVVideoCodecKey: AVVideoCodecType.h264,
-			AVVideoWidthKey: Int(natural.width * scale / 2) * 2,
-			AVVideoHeightKey: Int(natural.height * scale / 2) * 2,
+			AVVideoWidthKey: size.width,
+			AVVideoHeightKey: size.height,
 			AVVideoCompressionPropertiesKey: [
 				AVVideoAverageBitRateKey: bitrate,
 				AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
@@ -84,7 +101,10 @@ final class Squisher {
 				AVVideoMaxKeyFrameIntervalDurationKey: 5,
 			],
 		])
-		let transform = try await video.load(.preferredTransform)
+		var transform = try await video.load(.preferredTransform)
+		let frame = CGRect(origin: .zero, size: size).applying(transform)
+		transform.tx -= frame.minX
+		transform.ty -= frame.minY
 		videoInput.transform = transform
 		let frames = Frames(transform)
 		let videoSamples = reader.outputProvider(for: videoOutput)
@@ -92,12 +112,16 @@ final class Squisher {
 		var audioSamples: Samples?
 		var audioSink: AVAssetWriterInput.SampleBufferReceiver?
 
-		if let audio, let format = try? await audio.load(.formatDescriptions).first, let source = format.audioStreamBasicDescription {
-			let audioOutput = AVAssetReaderTrackOutput(track: audio, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+		if !audio.isEmpty {
+			var channels: UInt32 = 1
+			for track in audio {
+				channels = max(channels, try await track.load(.formatDescriptions).first?.audioStreamBasicDescription?.mChannelsPerFrame ?? 1)
+			}
+			let audioOutput = AVAssetReaderAudioMixOutput(audioTracks: audio, audioSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
 			let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
 				AVFormatIDKey: kAudioFormatMPEG4AAC,
-				AVNumberOfChannelsKey: min(2, Int(source.mChannelsPerFrame)),
-				AVSampleRateKey: min(48_000, source.mSampleRate),
+				AVNumberOfChannelsKey: min(2, channels),
+				AVSampleRateKey: 48_000,
 				AVEncoderBitRateKey: 64_000,
 			])
 			audioSamples = reader.outputProvider(for: audioOutput)
@@ -139,13 +163,20 @@ final class Squisher {
 		defer { sink.finish() }
 		let minimumGap = maxFrameRate.map { CMTime(value: 1, timescale: $0) - CMTime(value: 1, timescale: 1000) } ?? .zero
 		var next = CMTime.negativeInfinity
+		var skipped: CMReadySampleBuffer<CMSampleBuffer.DynamicContent>?
 		while let sample = try await samples.next() {
 			let time = sample.presentationTimeStamp
-			if time.isValid, time < next { continue }
+			if time.isValid, time < next {
+				skipped = sample
+				continue
+			}
+			if let skipped, time - skipped.presentationTimeStamp > minimumGap + minimumGap { try await sink.append(skipped) }
+			skipped = nil
 			if time.isValid { next = time + minimumGap }
 			onSample(sample)
 			try await sink.append(sample)
 		}
+		if let skipped { try await sink.append(skipped) }
 	}
 
 	private nonisolated static func size(_ url: URL) -> Int? {

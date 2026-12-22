@@ -77,12 +77,90 @@ func cancelStopsAndCleansUp() async throws {
 	let folder = try temporaryFolder()
 	defer { try? FileManager.default.removeItem(at: folder) }
 	let input = try busyRecording(in: folder)
+	let earlier = folder.appending(path: "in-8MB.mp4")
+	try Data("earlier".utf8).write(to: earlier)
 	let squisher = Squisher()
 
 	await #expect(throws: CancellationError.self) {
 		try await squisher.squish(input, to: 8) { value, _ in if value > 0.2 { squisher.cancel() } }
 	}
-	#expect(!FileManager.default.fileExists(atPath: folder.appending(path: "in-8MB.mp4").path))
+	#expect(try Data(contentsOf: earlier) == Data("earlier".utf8))
+	#expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["in-8MB.mp4", "in.mov"])
+}
+
+@Test(.enabled(if: ffmpeg != nil, "needs ffmpeg to generate test videos"))
+@MainActor
+func numbersATakenNameLikeFinder() async throws {
+	let folder = try temporaryFolder()
+	defer { try? FileManager.default.removeItem(at: folder) }
+	let input = folder.appending(path: "in.mov")
+	try generate(["-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "1", input.path])
+	let taken = ["in-1MB.mp4", "in-1MB 2.mp4"].map { folder.appending(path: $0) }
+	for file in taken { try Data("earlier".utf8).write(to: file) }
+
+	let output = try await Squisher().squish(input, to: 1) { _, _ in }
+
+	#expect(output.lastPathComponent == "in-1MB 3.mp4")
+	for file in taken { #expect(try Data(contentsOf: file) == Data("earlier".utf8)) }
+}
+
+@Test(.enabled(if: ffmpeg != nil, "needs ffmpeg to generate test videos"))
+@MainActor
+func keepsTheLastFrameBeforeAPause() async throws {
+	let folder = try temporaryFolder()
+	defer { try? FileManager.default.removeItem(at: folder) }
+	let input = folder.appending(path: "in.mov")
+	try generate([
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=60:duration=6", "-vf", "select='lte(n,11)+between(n,300,311)'", "-fps_mode", "vfr",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "1", input.path,
+	])
+
+	let output = try await Squisher().squish(input, to: 1) { _, _ in }
+
+	let asset = AVURLAsset(url: output)
+	let reader = try AVAssetReader(asset: asset)
+	let track = AVAssetReaderTrackOutput(track: try #require(try await asset.loadTracks(withMediaType: .video).first), outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+	reader.add(track)
+	reader.startReading()
+	var frames: [Int] = []
+	while let sample = track.copyNextSampleBuffer() { frames.append(Int((sample.presentationTimeStamp.seconds * 60).rounded())) }
+	#expect(frames == [0, 2, 4, 6, 8, 10, 11, 300, 302, 304, 306, 308, 310, 311])
+}
+
+@Test(.enabled(if: ffmpeg != nil, "needs ffmpeg to generate test videos"))
+@MainActor
+func keepsAScaledDownRotatedVideoInItsFrame() async throws {
+	let folder = try temporaryFolder()
+	defer { try? FileManager.default.removeItem(at: folder) }
+	let flat = folder.appending(path: "flat.mov")
+	let input = folder.appending(path: "in.mov")
+	try generate(["-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=30:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "1", flat.path])
+	try generate(["-display_rotation", "90", "-i", flat.path, "-c", "copy", input.path])
+
+	let output = try await Squisher().squish(input, to: 2) { _, _ in }
+
+	let video = try #require(try await AVURLAsset(url: output).loadTracks(withMediaType: .video).first)
+	let (size, transform) = try await video.load(.naturalSize, .preferredTransform)
+	#expect(CGRect(origin: .zero, size: size).applying(transform) == CGRect(x: 0, y: 0, width: 1080, height: 1920))
+}
+
+@Test(.enabled(if: ffmpeg != nil, "needs ffmpeg to generate test videos"))
+@MainActor
+func mixesEveryAudioTrackAtLowSampleRates() async throws {
+	let folder = try temporaryFolder()
+	defer { try? FileManager.default.removeItem(at: folder) }
+	let input = folder.appending(path: "in.mov")
+	try generate([
+		"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=4", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-f", "lavfi", "-i", "sine=duration=4",
+		"-map", "0", "-map", "1", "-map", "2", "-disposition:a", "default", "-t", "4",
+		"-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-crf", "1", "-c:a", "pcm_s16le", "-ar", "16000", "-ac", "1", input.path,
+	])
+
+	let file = try AVAudioFile(forReading: try await Squisher().squish(input, to: 1) { _, _ in })
+	let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+	try file.read(into: buffer)
+	let peak = UnsafeBufferPointer(start: buffer.floatChannelData?[0], count: Int(buffer.frameLength)).max() ?? 0
+	#expect(peak > 0.05)
 }
 
 @Test(.enabled(if: ffmpeg != nil, "needs ffmpeg to generate test videos"))
@@ -100,7 +178,7 @@ func rejectsImpossibleTarget() async throws {
 func recentRecordingsSkipsOutputsAndOtherFiles() throws {
 	let folder = try temporaryFolder()
 	defer { try? FileManager.default.removeItem(at: folder) }
-	for name in ["old.mov", "new.mov", "new-10MB.mp4", "notes.txt"] {
+	for name in ["old.mov", "new.mov", "new-10MB.mp4", "new-10MB 2.mp4", "notes.txt"] {
 		FileManager.default.createFile(atPath: folder.appending(path: name).path, contents: Data())
 		Thread.sleep(forTimeInterval: 0.05)
 	}

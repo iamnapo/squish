@@ -26,7 +26,7 @@ xattr -dr com.apple.quarantine ~/Applications/Squish.app
 
 Pick a size at the bottom of the window first. Then drop a video on the window, or on the Squish icon in the Dock or menu bar. You can also press ⌘O, click one of your recent screen recordings, or right-click a video in Finder and pick Services → Squish Video.
 
-The window plays your video at high speed while it squishes, and the icons fill up as it goes. When it's done, the new file is already on your clipboard, so you can paste it straight into Slack. It's saved as `<name>-<size>MB.mp4` next to the original. To use it somewhere else, drag it out of the window or click share.
+The window plays your video at high speed while it squishes, and the icons fill up as it goes. When it's done, the new file is already on your clipboard, so you can paste it straight into Slack. It's saved as `<name>-<size>MB.mp4` next to the original, with a number added if that name is taken. To use it somewhere else, drag it out of the window or click share.
 
 The gear icon opens Settings. That's where you can save to Downloads instead, or hide the Dock icon and run Squish from the menu bar.
 

@@ -48,6 +48,7 @@ final class Model {
 
 	func start(_ url: URL) {
 		guard !isWorking, url.isFileURL else { return }
+		let url = url.resolvingSymlinksInPath()
 		let squisher = Squisher()
 		self.squisher = squisher
 		input = url
@@ -76,11 +77,13 @@ final class Model {
 				elapsed = Date.now.timeIntervalSince(began)
 				phase = .done(result)
 				if UserDefaults.standard.object(forKey: "copyWhenDone") as? Bool ?? true { copy() }
-				celebrate()
+				NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+				notify(sound: "Glass")
 			} catch is CancellationError {
 				phase = .idle
 			} catch {
 				phase = .failed(error.localizedDescription)
+				notify(sound: "Basso")
 			}
 		}
 	}
@@ -141,10 +144,9 @@ final class Model {
 		tile.display()
 	}
 
-	private func celebrate() {
-		NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+	private func notify(sound: String) {
 		guard !NSApp.isActive else { return }
-		if UserDefaults.standard.object(forKey: "playSound") as? Bool ?? true { NSSound(named: "Glass")?.play() }
+		if UserDefaults.standard.object(forKey: "playSound") as? Bool ?? true { NSSound(named: sound)?.play() }
 		NSApp.requestUserAttention(.informationalRequest)
 	}
 
@@ -169,7 +171,7 @@ final class Model {
 				guard
 					let values = try? url.resourceValues(forKeys: keys),
 					values.contentType?.conforms(to: .movie) == true,
-					url.deletingPathExtension().lastPathComponent.wholeMatch(of: #/.*-\d+MB/#) == nil
+					url.deletingPathExtension().lastPathComponent.wholeMatch(of: #/.*-\d+MB( \d+)?/#) == nil
 				else { return nil }
 				return (url, values.creationDate ?? .distantPast)
 			}
